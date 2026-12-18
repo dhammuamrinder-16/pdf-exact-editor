@@ -21,7 +21,7 @@ jobs:
       - name: Install Dependencies & Bundle PDF Engines + Metric Fonts
         run: |
           npm install
-          npm install pdfjs-dist@3.11.174 pdf-lib@1.17.1 @pdf-lib/fontkit@1.1.1 @fontsource/carlito @fontsource/liberation-sans @fontsource/liberation-serif @fontsource/liberation-mono
+          npm install pdfjs-dist@3.11.174 pdf-lib@1.17.1 @pdf-lib/fontkit@1.1.1 @fontsource/carlito @fontsource/liberation-sans @fontsource/liberation-serif @fontsource/cousine
           cp node_modules/pdfjs-dist/build/pdf.min.js www/pdf.min.js
           cp node_modules/pdfjs-dist/build/pdf.worker.min.js www/pdf.worker.min.js
           cp node_modules/pdf-lib/dist/pdf-lib.min.js www/pdf-lib.min.js
@@ -39,8 +39,8 @@ jobs:
           cp node_modules/@fontsource/liberation-serif/files/liberation-serif-latin-700-normal.woff www/fonts/serif-bold.woff
           cp node_modules/@fontsource/liberation-serif/files/liberation-serif-latin-400-italic.woff www/fonts/serif-italic.woff
           cp node_modules/@fontsource/liberation-serif/files/liberation-serif-latin-700-italic.woff www/fonts/serif-bolditalic.woff
-          cp node_modules/@fontsource/liberation-mono/files/liberation-mono-latin-400-normal.woff www/fonts/mono-regular.woff
-          cp node_modules/@fontsource/liberation-mono/files/liberation-mono-latin-700-normal.woff www/fonts/mono-bold.woff
+          cp node_modules/@fontsource/cousine/files/cousine-latin-400-normal.woff www/fonts/mono-regular.woff
+          cp node_modules/@fontsource/cousine/files/cousine-latin-700-normal.woff www/fonts/mono-bold.woff
           npx cap add ios
           npx cap sync ios
 
