@@ -1,8 +1,6 @@
-// Use locally bundled PDF.js worker inside WKWebView
 if (typeof pdfjsLib !== 'undefined') {
   pdfjsLib.GlobalWorkerOptions.workerSrc = 'pdf.worker.min.js';
 }
-
 
 let pdfBytes = null;
 let pdfJsDoc = null;
@@ -48,11 +46,10 @@ function uint8ArrayToBase64(bytes) {
   return btoa(binary);
 }
 
-// Native iOS Document Picker (bypasses WKWebView sandbox)
 async function openNativePDF() {
   try {
     if (typeof pdfjsLib === 'undefined' || typeof PDFLib === 'undefined') {
-      alert('PDF libraries did not load. Please check your iPhone internet connection and restart the app.');
+      alert('PDF libraries not loaded. Please restart app.');
       return;
     }
 
@@ -69,10 +66,9 @@ async function openNativePDF() {
     });
 
     if (!result || !result.files || result.files.length === 0) return;
-
     const picked = result.files[0];
     if (!picked.data) {
-      alert('Could not read file data from iOS Files.');
+      alert('Could not read file data.');
       return;
     }
 
@@ -158,6 +154,53 @@ wrapper.addEventListener('pointerup', async () => {
 });
 
 
+// Load exact metric-matched font bundled inside the app
+async function getExactMetricFont(fontFamily, isBold, isItalic) {
+  const fam = fontFamily.toLowerCase();
+  let prefix = 'sans';
+  if (fam.includes('calibri') || fam.includes('carlito') || fam.includes('segoe')) {
+    prefix = 'calibri';
+  } else if (fam.includes('times') || fam.includes('serif') || fam.includes('georgia') || fam.includes('garamond') || fam.includes('cambria')) {
+    prefix = 'serif';
+  } else if (fam.includes('courier') || fam.includes('mono') || fam.includes('consolas')) {
+    prefix = 'mono';
+  }
+
+  let weight = 'regular';
+  if (prefix === 'mono') {
+    weight = isBold ? 'bold' : 'regular';
+  } else {
+    if (isBold && isItalic) weight = 'bolditalic';
+    else if (isBold) weight = 'bold';
+    else if (isItalic) weight = 'italic';
+  }
+
+  try {
+    const resp = await fetch(`fonts/${prefix}-${weight}.woff`);
+    if (resp.ok) {
+      const fontBytes = await resp.arrayBuffer();
+      return await pdfLibDoc.embedFont(fontBytes);
+    }
+  } catch (e) {
+    // Fallback to standard PDF font if fetch fails
+  }
+
+  if (prefix === 'serif') {
+    if (isBold && isItalic) return await pdfLibDoc.embedFont(PDFLib.StandardFonts.TimesRomanBoldItalic);
+    if (isBold) return await pdfLibDoc.embedFont(PDFLib.StandardFonts.TimesRomanBold);
+    if (isItalic) return await pdfLibDoc.embedFont(PDFLib.StandardFonts.TimesRomanItalic);
+    return await pdfLibDoc.embedFont(PDFLib.StandardFonts.TimesRoman);
+  } else if (prefix === 'mono') {
+    if (isBold) return await pdfLibDoc.embedFont(PDFLib.StandardFonts.CourierBold);
+    return await pdfLibDoc.embedFont(PDFLib.StandardFonts.Courier);
+  } else {
+    if (isBold && isItalic) return await pdfLibDoc.embedFont(PDFLib.StandardFonts.HelveticaBoldOblique);
+    if (isBold) return await pdfLibDoc.embedFont(PDFLib.StandardFonts.HelveticaBold);
+    if (isItalic) return await pdfLibDoc.embedFont(PDFLib.StandardFonts.HelveticaOblique);
+    return await pdfLibDoc.embedFont(PDFLib.StandardFonts.Helvetica);
+  }
+}
+
 async function analyzeSelection(box) {
   const page = await pdfJsDoc.getPage(currentPage);
   const viewport = page.getViewport({ scale });
@@ -166,10 +209,10 @@ async function analyzeSelection(box) {
   let matchedItems = [];
   textContent.items.forEach(item => {
     const tx = pdfjsLib.Util.transform(viewport.transform, item.transform);
-    const itemX = tx[4];
-    const itemY = tx[5] - (item.height * scale);
+    const itemH = Math.max(item.height * scale, Math.hypot(tx[2], tx[3]));
     const itemW = item.width * scale;
-    const itemH = item.height * scale;
+    const itemX = tx[4];
+    const itemY = tx[5] - itemH;
 
     if (itemX < box.x + box.w && itemX + itemW > box.x &&
         itemY < box.y + box.h && itemY + itemH > box.y) {
@@ -191,9 +234,17 @@ async function analyzeSelection(box) {
   const fontFamily = styleObj.fontFamily || rawFontName;
   const isBold = /bold|black|heavy|700|800|demi/i.test(rawFontName + fontFamily);
   const isItalic = /italic|oblique/i.test(rawFontName + fontFamily);
-  const fontSize = Math.round(Math.hypot(primary.item.transform[0], primary.item.transform[1]) * 10) / 10;
 
-  const bgSample = ctx.getImageData(Math.max(0, Math.round(primary.itemX)), Math.max(0, Math.round(primary.itemY - 3)), 1, 1).data;
+  // Convert exact rendered pixel height back to true unscaled PDF points
+  const trueFontSize = Math.round((primary.itemH / scale) * 10) / 10;
+
+  // Convert canvas screen coordinates directly to PDF user-space coordinates via inverse viewport transform
+  const pdfStartPt = viewport.convertToPdfPoint(primary.itemX, primary.tx[5]);
+  const last = matchedItems[matchedItems.length - 1];
+  const pdfEndPt = viewport.convertToPdfPoint(last.itemX + last.itemW, last.tx[5]);
+
+  // Sample exact background color outside text and exact ink color inside glyphs
+  const bgSample = ctx.getImageData(Math.max(0, Math.round(primary.itemX - 2)), Math.max(0, Math.round(primary.itemY - 3)), 1, 1).data;
   const bgColor = { r: bgSample[0] / 255, g: bgSample[1] / 255, b: bgSample[2] / 255 };
 
   const textBoxData = ctx.getImageData(
@@ -215,8 +266,9 @@ async function analyzeSelection(box) {
     }
   }
 
+  // Detect Underline directly beneath baseline
   const baselineY = Math.round(primary.tx[5]);
-  const checkY = Math.min(canvas.height - 1, baselineY + Math.max(2, Math.round(fontSize * 0.16)));
+  const checkY = Math.min(canvas.height - 1, baselineY + Math.max(2, Math.round(trueFontSize * 0.16)));
   const rowData = ctx.getImageData(Math.max(0, Math.round(primary.itemX)), checkY, Math.max(1, Math.round(primary.itemW)), 1).data;
   let linePixels = 0;
   for (let i = 0; i < rowData.length; i += 4) {
@@ -225,8 +277,8 @@ async function analyzeSelection(box) {
   }
   const hasUnderline = (linePixels / (rowData.length / 4)) > 0.65;
 
+  // Detect Horizontal Alignment
   const pageCenter = viewport.width / 2;
-  const last = matchedItems[matchedItems.length - 1];
   const totalSelW = (last.itemX + last.itemW) - primary.itemX;
   const selCenter = primary.itemX + (totalSelW / 2);
   let alignment = 'left';
@@ -240,7 +292,10 @@ async function analyzeSelection(box) {
     fontFamily,
     isBold,
     isItalic,
-    fontSize,
+    fontSize: trueFontSize,
+    pdfX: pdfStartPt[0],
+    pdfY: pdfStartPt[1],
+    pdfEndX: pdfEndPt[0],
     hasUnderline,
     alignment,
     bgColor,
@@ -248,7 +303,7 @@ async function analyzeSelection(box) {
   };
 
   document.getElementById('detected-info').innerHTML = `
-    <strong>Font:</strong> ${fontFamily} | <strong>Size:</strong> ${fontSize}pt<br>
+    <strong>Font:</strong> ${fontFamily} | <strong>Size:</strong> ${trueFontSize}pt<br>
     <strong>Style:</strong> ${isBold ? 'Bold ' : ''}${isItalic ? 'Italic ' : ''}${hasUnderline ? 'Underlined ' : ''}${(!isBold && !isItalic && !hasUnderline) ? 'Regular' : ''} | <strong>Align:</strong> ${alignment.toUpperCase()}
   `;
   document.getElementById('edit-input').value = combinedText;
@@ -260,40 +315,24 @@ async function applyEdit() {
   try {
     const newText = document.getElementById('edit-input').value;
     const page = pdfLibDoc.getPages()[currentPage - 1];
+    const embeddedFont = await getExactMetricFont(activeSelection.fontFamily, activeSelection.isBold, activeSelection.isItalic);
 
-    let stdFont = PDFLib.StandardFonts.Helvetica;
-    const fam = activeSelection.fontFamily.toLowerCase();
-    if (fam.includes('times') || fam.includes('serif') || fam.includes('georgia') || fam.includes('garamond')) {
-      if (activeSelection.isBold && activeSelection.isItalic) stdFont = PDFLib.StandardFonts.TimesRomanBoldItalic;
-      else if (activeSelection.isBold) stdFont = PDFLib.StandardFonts.TimesRomanBold;
-      else if (activeSelection.isItalic) stdFont = PDFLib.StandardFonts.TimesRomanItalic;
-      else stdFont = PDFLib.StandardFonts.TimesRoman;
-    } else if (fam.includes('courier') || fam.includes('mono') || fam.includes('consolas')) {
-      if (activeSelection.isBold && activeSelection.isItalic) stdFont = PDFLib.StandardFonts.CourierBoldOblique;
-      else if (activeSelection.isBold) stdFont = PDFLib.StandardFonts.CourierBold;
-      else if (activeSelection.isItalic) stdFont = PDFLib.StandardFonts.CourierOblique;
-      else stdFont = PDFLib.StandardFonts.Courier;
-    } else {
-      if (activeSelection.isBold && activeSelection.isItalic) stdFont = PDFLib.StandardFonts.HelveticaBoldOblique;
-      else if (activeSelection.isBold) stdFont = PDFLib.StandardFonts.HelveticaBold;
-      else if (activeSelection.isItalic) stdFont = PDFLib.StandardFonts.HelveticaOblique;
-    }
-
-    const embeddedFont = await pdfLibDoc.embedFont(stdFont);
-
-    const first = activeSelection.matchedItems[0];
-    const last = activeSelection.matchedItems[activeSelection.matchedItems.length - 1];
-    const origX = first.item.transform[4];
-    const origY = first.item.transform[5];
-    const origEndX = last.item.transform[4] + last.item.width;
-    const origTotalW = origEndX - origX;
+    // Account for CropBox offset so coordinates never shift on cropped PDFs
+    const cropBox = page.getCropBox();
+    const origX = activeSelection.pdfX - cropBox.x;
+    const origY = activeSelection.pdfY - cropBox.y;
+    const origEndX = activeSelection.pdfEndX - cropBox.x;
+    const origTotalW = Math.abs(origEndX - origX);
     const fontSize = activeSelection.fontSize;
+
+    // Isolate graphics state so existing PDF transforms or clip paths cannot hide or shift our edit
+    page.pushOperators(PDFLib.pushGraphicsState());
 
     page.drawRectangle({
       x: origX - 1.5,
-      y: origY - (fontSize * 0.32),
+      y: origY - (fontSize * 0.28),
       width: origTotalW + 4,
-      height: fontSize * 1.4,
+      height: fontSize * 1.32,
       color: PDFLib.rgb(activeSelection.bgColor.r, activeSelection.bgColor.g, activeSelection.bgColor.b)
     });
 
@@ -323,6 +362,8 @@ async function applyEdit() {
       });
     }
 
+    page.pushOperators(PDFLib.popGraphicsState());
+
     pdfBytes = await pdfLibDoc.save({ updateMetadata: false });
     pdfJsDoc = await pdfjsLib.getDocument({ data: pdfBytes.slice(), disableWorker: true }).promise;
     closeModal();
@@ -338,7 +379,6 @@ function closeModal() {
   activeSelection = null;
 }
 
-// Native iOS Filesystem + Share Sheet Export (Preserves 100% Metadata)
 async function downloadEditedPDF() {
   if (!pdfLibDoc) return;
   try {
@@ -375,3 +415,4 @@ async function downloadEditedPDF() {
     }
   }
 }
+
