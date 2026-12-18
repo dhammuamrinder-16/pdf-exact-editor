@@ -1,7 +1,8 @@
-// Disable external worker URL issues inside WKWebView by running PDF.js cleanly
+// Use locally bundled PDF.js worker inside WKWebView
 if (typeof pdfjsLib !== 'undefined') {
-  pdfjsLib.GlobalWorkerOptions.workerSrc = 'https://cloudflare.com';
+  pdfjsLib.GlobalWorkerOptions.workerSrc = 'pdf.worker.min.js';
 }
+
 
 let pdfBytes = null;
 let pdfJsDoc = null;
