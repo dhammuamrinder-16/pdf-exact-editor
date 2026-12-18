@@ -1,4 +1,7 @@
-pdfjsLib.GlobalWorkerOptions.workerSrc = 'https://cloudflare.com';
+// Disable external worker URL issues inside WKWebView by running PDF.js cleanly
+if (typeof pdfjsLib !== 'undefined') {
+  pdfjsLib.GlobalWorkerOptions.workerSrc = 'https://cloudflare.com';
+}
 
 let pdfBytes = null;
 let pdfJsDoc = null;
@@ -26,21 +29,56 @@ function toggleSelectMode() {
   container.style.touchAction = selectMode ? 'none' : 'pan-x pan-y';
 }
 
-document.getElementById('file-upload').addEventListener('change', async (e) => {
-  try {
-    const file = e.target.files[0];
-    if (!file) return;
-    loadedFileName = file.name.replace(/\.pdf$/i, '') + '-edited.pdf';
+function base64ToUint8Array(base64) {
+  const raw = atob(base64);
+  const arr = new Uint8Array(raw.length);
+  for (let i = 0; i < raw.length; i++) {
+    arr[i] = raw.charCodeAt(i);
+  }
+  return arr;
+}
 
+function uint8ArrayToBase64(bytes) {
+  let binary = '';
+  const chunkSize = 0x8000;
+  for (let i = 0; i < bytes.length; i += chunkSize) {
+    binary += String.fromCharCode.apply(null, bytes.subarray(i, i + chunkSize));
+  }
+  return btoa(binary);
+}
+
+// Native iOS Document Picker (bypasses WKWebView sandbox)
+async function openNativePDF() {
+  try {
     if (typeof pdfjsLib === 'undefined' || typeof PDFLib === 'undefined') {
-      alert('PDF engine still loading or no internet connection. Please check internet and try again.');
+      alert('PDF libraries did not load. Please check your iPhone internet connection and restart the app.');
       return;
     }
 
-    const arrayBuffer = await file.arrayBuffer();
-    pdfBytes = new Uint8Array(arrayBuffer);
+    const FilePicker = window.Capacitor?.Plugins?.FilePicker;
+    if (!FilePicker) {
+      alert('Native FilePicker plugin not ready.');
+      return;
+    }
 
-    pdfJsDoc = await pdfjsLib.getDocument({ data: pdfBytes.slice() }).promise;
+    const result = await FilePicker.pickFiles({
+      types: ['application/pdf'],
+      limit: 1,
+      readData: true
+    });
+
+    if (!result || !result.files || result.files.length === 0) return;
+
+    const picked = result.files[0];
+    if (!picked.data) {
+      alert('Could not read file data from iOS Files.');
+      return;
+    }
+
+    loadedFileName = (picked.name || 'document.pdf').replace(/\.pdf$/i, '') + '-edited.pdf';
+    pdfBytes = base64ToUint8Array(picked.data);
+
+    pdfJsDoc = await pdfjsLib.getDocument({ data: pdfBytes.slice(), disableWorker: true }).promise;
     pdfLibDoc = await PDFLib.PDFDocument.load(pdfBytes, { updateMetadata: false });
     if (typeof fontkit !== 'undefined') {
       pdfLibDoc.registerFontkit(fontkit);
@@ -51,11 +89,11 @@ document.getElementById('file-upload').addEventListener('change', async (e) => {
     document.getElementById('save-btn').disabled = false;
     await renderPage(currentPage);
   } catch (err) {
-    alert('Could not open PDF: ' + err.message);
-  } finally {
-    e.target.value = '';
+    if (!String(err.message || err).toLowerCase().includes('cancel')) {
+      alert('Open PDF Error: ' + (err.message || err));
+    }
   }
-});
+}
 
 async function renderPage(num) {
   const page = await pdfJsDoc.getPage(num);
@@ -117,6 +155,7 @@ wrapper.addEventListener('pointerup', async () => {
     selBox.style.display = 'none';
   }
 });
+
 
 async function analyzeSelection(box) {
   const page = await pdfJsDoc.getPage(currentPage);
@@ -284,7 +323,7 @@ async function applyEdit() {
     }
 
     pdfBytes = await pdfLibDoc.save({ updateMetadata: false });
-    pdfJsDoc = await pdfjsLib.getDocument({ data: pdfBytes.slice() }).promise;
+    pdfJsDoc = await pdfjsLib.getDocument({ data: pdfBytes.slice(), disableWorker: true }).promise;
     closeModal();
     await renderPage(currentPage);
   } catch (err) {
@@ -298,17 +337,27 @@ function closeModal() {
   activeSelection = null;
 }
 
-// iOS Share Sheet & Files App Export (Preserves 100% Metadata)
+// Native iOS Filesystem + Share Sheet Export (Preserves 100% Metadata)
 async function downloadEditedPDF() {
   if (!pdfLibDoc) return;
   try {
     const finalBytes = await pdfLibDoc.save({ updateMetadata: false });
-    const file = new File([finalBytes], loadedFileName, { type: 'application/pdf' });
+    const base64Data = uint8ArrayToBase64(finalBytes);
 
-    if (navigator.canShare && navigator.canShare({ files: [file] })) {
-      await navigator.share({
-        files: [file],
-        title: loadedFileName
+    const Filesystem = window.Capacitor?.Plugins?.Filesystem;
+    const Share = window.Capacitor?.Plugins?.Share;
+
+    if (Filesystem && Share) {
+      const saved = await Filesystem.writeFile({
+        path: loadedFileName,
+        data: base64Data,
+        directory: 'CACHE'
+      });
+
+      await Share.share({
+        title: loadedFileName,
+        url: saved.uri,
+        dialogTitle: 'Save Edited PDF'
       });
     } else {
       const blob = new Blob([finalBytes], { type: 'application/pdf' });
@@ -320,10 +369,8 @@ async function downloadEditedPDF() {
       URL.revokeObjectURL(url);
     }
   } catch (err) {
-    if (err.name !== 'AbortError') {
-      alert('Save error: ' + err.message);
+    if (!String(err.message || err).toLowerCase().includes('cancel')) {
+      alert('Save error: ' + (err.message || err));
     }
   }
 }
-
-
