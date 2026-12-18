@@ -23,6 +23,7 @@ jobs:
           npm install
           npm install pdfjs-dist@3.11.174 pdf-lib@1.17.1 @pdf-lib/fontkit@1.1.1
           cp node_modules/pdfjs-dist/build/pdf.min.js www/pdf.min.js
+          cp node_modules/pdfjs-dist/build/pdf.worker.min.js www/pdf.worker.min.js
           cp node_modules/pdf-lib/dist/pdf-lib.min.js www/pdf-lib.min.js
           cp node_modules/@pdf-lib/fontkit/dist/fontkit.umd.min.js www/fontkit.umd.min.js
           npx cap add ios
