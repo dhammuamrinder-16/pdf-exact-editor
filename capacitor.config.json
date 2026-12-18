@@ -1,0 +1,8 @@
+{
+  "appId": "com.custom.pdfexacteditor",
+  "appName": "PDF Exact Editor",
+  "webDir": "www",
+  "server": {
+    "androidScheme": "https"
+  }
+}
