@@ -10,6 +10,7 @@ let selectMode = false;
 let isDrawing = false;
 let startX = 0, startY = 0;
 let activeSelection = null;
+let loadedFileName = 'edited-document.pdf';
 
 const canvas = document.getElementById('pdf-canvas');
 const ctx = canvas.getContext('2d', { willReadFrequently: true });
@@ -26,20 +27,34 @@ function toggleSelectMode() {
 }
 
 document.getElementById('file-upload').addEventListener('change', async (e) => {
-  const file = e.target.files[0];
-  if (!file) return;
-  const arrayBuffer = await file.arrayBuffer();
-  pdfBytes = new Uint8Array(arrayBuffer);
+  try {
+    const file = e.target.files[0];
+    if (!file) return;
+    loadedFileName = file.name.replace(/\.pdf$/i, '') + '-edited.pdf';
 
-  pdfJsDoc = await pdfjsLib.getDocument({ data: pdfBytes.slice() }).promise;
-  // Preserve 100% of original PDF metadata (Author, Title, CreationDate, Producer, XMP)
-  pdfLibDoc = await PDFLib.PDFDocument.load(pdfBytes, { updateMetadata: false });
-  pdfLibDoc.registerFontkit(fontkit);
+    if (typeof pdfjsLib === 'undefined' || typeof PDFLib === 'undefined') {
+      alert('PDF engine still loading or no internet connection. Please check internet and try again.');
+      return;
+    }
 
-  totalPages = pdfJsDoc.numPages;
-  currentPage = 1;
-  document.getElementById('save-btn').disabled = false;
-  renderPage(currentPage);
+    const arrayBuffer = await file.arrayBuffer();
+    pdfBytes = new Uint8Array(arrayBuffer);
+
+    pdfJsDoc = await pdfjsLib.getDocument({ data: pdfBytes.slice() }).promise;
+    pdfLibDoc = await PDFLib.PDFDocument.load(pdfBytes, { updateMetadata: false });
+    if (typeof fontkit !== 'undefined') {
+      pdfLibDoc.registerFontkit(fontkit);
+    }
+
+    totalPages = pdfJsDoc.numPages;
+    currentPage = 1;
+    document.getElementById('save-btn').disabled = false;
+    await renderPage(currentPage);
+  } catch (err) {
+    alert('Could not open PDF: ' + err.message);
+  } finally {
+    e.target.value = '';
+  }
 });
 
 async function renderPage(num) {
@@ -102,7 +117,7 @@ wrapper.addEventListener('pointerup', async () => {
     selBox.style.display = 'none';
   }
 });
-// Analyze Exact Font, Bold/Italic, Color, Underline, and Alignment in Selected Area
+
 async function analyzeSelection(box) {
   const page = await pdfJsDoc.getPage(currentPage);
   const viewport = page.getViewport({ scale });
@@ -128,7 +143,6 @@ async function analyzeSelection(box) {
     return;
   }
 
-  // Sort items left-to-right so multi-word selections stay in reading order
   matchedItems.sort((a, b) => a.itemX - b.itemX);
 
   const primary = matchedItems[0];
@@ -139,7 +153,6 @@ async function analyzeSelection(box) {
   const isItalic = /italic|oblique/i.test(rawFontName + fontFamily);
   const fontSize = Math.round(Math.hypot(primary.item.transform[0], primary.item.transform[1]) * 10) / 10;
 
-  // Sample exact background color just above the text and exact text ink color inside the glyphs
   const bgSample = ctx.getImageData(Math.max(0, Math.round(primary.itemX)), Math.max(0, Math.round(primary.itemY - 3)), 1, 1).data;
   const bgColor = { r: bgSample[0] / 255, g: bgSample[1] / 255, b: bgSample[2] / 255 };
 
@@ -162,7 +175,6 @@ async function analyzeSelection(box) {
     }
   }
 
-  // Detect Underline directly beneath text baseline
   const baselineY = Math.round(primary.tx[5]);
   const checkY = Math.min(canvas.height - 1, baselineY + Math.max(2, Math.round(fontSize * 0.16)));
   const rowData = ctx.getImageData(Math.max(0, Math.round(primary.itemX)), checkY, Math.max(1, Math.round(primary.itemW)), 1).data;
@@ -173,7 +185,6 @@ async function analyzeSelection(box) {
   }
   const hasUnderline = (linePixels / (rowData.length / 4)) > 0.65;
 
-  // Detect Horizontal Alignment relative to page width
   const pageCenter = viewport.width / 2;
   const last = matchedItems[matchedItems.length - 1];
   const totalSelW = (last.itemX + last.itemW) - primary.itemX;
@@ -204,82 +215,81 @@ async function analyzeSelection(box) {
   document.getElementById('edit-modal').style.display = 'block';
 }
 
-// Apply Edit in Exact Font Style, Color, Alignment & Metadata Preservation
 async function applyEdit() {
   if (!activeSelection) return;
-  const newText = document.getElementById('edit-input').value;
-  const page = pdfLibDoc.getPages()[currentPage - 1];
+  try {
+    const newText = document.getElementById('edit-input').value;
+    const page = pdfLibDoc.getPages()[currentPage - 1];
 
-  let stdFont = PDFLib.StandardFonts.Helvetica;
-  const fam = activeSelection.fontFamily.toLowerCase();
-  if (fam.includes('times') || fam.includes('serif') || fam.includes('georgia') || fam.includes('garamond')) {
-    if (activeSelection.isBold && activeSelection.isItalic) stdFont = PDFLib.StandardFonts.TimesRomanBoldItalic;
-    else if (activeSelection.isBold) stdFont = PDFLib.StandardFonts.TimesRomanBold;
-    else if (activeSelection.isItalic) stdFont = PDFLib.StandardFonts.TimesRomanItalic;
-    else stdFont = PDFLib.StandardFonts.TimesRoman;
-  } else if (fam.includes('courier') || fam.includes('mono') || fam.includes('consolas')) {
-    if (activeSelection.isBold && activeSelection.isItalic) stdFont = PDFLib.StandardFonts.CourierBoldOblique;
-    else if (activeSelection.isBold) stdFont = PDFLib.StandardFonts.CourierBold;
-    else if (activeSelection.isItalic) stdFont = PDFLib.StandardFonts.CourierOblique;
-    else stdFont = PDFLib.StandardFonts.Courier;
-  } else {
-    if (activeSelection.isBold && activeSelection.isItalic) stdFont = PDFLib.StandardFonts.HelveticaBoldOblique;
-    else if (activeSelection.isBold) stdFont = PDFLib.StandardFonts.HelveticaBold;
-    else if (activeSelection.isItalic) stdFont = PDFLib.StandardFonts.HelveticaOblique;
-  }
+    let stdFont = PDFLib.StandardFonts.Helvetica;
+    const fam = activeSelection.fontFamily.toLowerCase();
+    if (fam.includes('times') || fam.includes('serif') || fam.includes('georgia') || fam.includes('garamond')) {
+      if (activeSelection.isBold && activeSelection.isItalic) stdFont = PDFLib.StandardFonts.TimesRomanBoldItalic;
+      else if (activeSelection.isBold) stdFont = PDFLib.StandardFonts.TimesRomanBold;
+      else if (activeSelection.isItalic) stdFont = PDFLib.StandardFonts.TimesRomanItalic;
+      else stdFont = PDFLib.StandardFonts.TimesRoman;
+    } else if (fam.includes('courier') || fam.includes('mono') || fam.includes('consolas')) {
+      if (activeSelection.isBold && activeSelection.isItalic) stdFont = PDFLib.StandardFonts.CourierBoldOblique;
+      else if (activeSelection.isBold) stdFont = PDFLib.StandardFonts.CourierBold;
+      else if (activeSelection.isItalic) stdFont = PDFLib.StandardFonts.CourierOblique;
+      else stdFont = PDFLib.StandardFonts.Courier;
+    } else {
+      if (activeSelection.isBold && activeSelection.isItalic) stdFont = PDFLib.StandardFonts.HelveticaBoldOblique;
+      else if (activeSelection.isBold) stdFont = PDFLib.StandardFonts.HelveticaBold;
+      else if (activeSelection.isItalic) stdFont = PDFLib.StandardFonts.HelveticaOblique;
+    }
 
-  const embeddedFont = await pdfLibDoc.embedFont(stdFont);
+    const embeddedFont = await pdfLibDoc.embedFont(stdFont);
 
-  const first = activeSelection.matchedItems[0];
-  const last = activeSelection.matchedItems[activeSelection.matchedItems.length - 1];
-  const origX = first.item.transform[4];
-  const origY = first.item.transform[5];
-  const origEndX = last.item.transform[4] + last.item.width;
-  const origTotalW = origEndX - origX;
-  const fontSize = activeSelection.fontSize;
+    const first = activeSelection.matchedItems[0];
+    const last = activeSelection.matchedItems[activeSelection.matchedItems.length - 1];
+    const origX = first.item.transform[4];
+    const origY = first.item.transform[5];
+    const origEndX = last.item.transform[4] + last.item.width;
+    const origTotalW = origEndX - origX;
+    const fontSize = activeSelection.fontSize;
 
-  // Erase old text & underline using the exact sampled background color
-  page.drawRectangle({
-    x: origX - 1.5,
-    y: origY - (fontSize * 0.32),
-    width: origTotalW + 4,
-    height: fontSize * 1.4,
-    color: PDFLib.rgb(activeSelection.bgColor.r, activeSelection.bgColor.g, activeSelection.bgColor.b)
-  });
+    page.drawRectangle({
+      x: origX - 1.5,
+      y: origY - (fontSize * 0.32),
+      width: origTotalW + 4,
+      height: fontSize * 1.4,
+      color: PDFLib.rgb(activeSelection.bgColor.r, activeSelection.bgColor.g, activeSelection.bgColor.b)
+    });
 
-  // Auto-align replacement text to match original layout
-  const newTextWidth = embeddedFont.widthOfTextAtSize(newText, fontSize);
-  let drawX = origX;
-  if (activeSelection.alignment === 'center') {
-    const origCenter = origX + (origTotalW / 2);
-    drawX = origCenter - (newTextWidth / 2);
-  } else if (activeSelection.alignment === 'right') {
-    drawX = origEndX - newTextWidth;
-  }
+    const newTextWidth = embeddedFont.widthOfTextAtSize(newText, fontSize);
+    let drawX = origX;
+    if (activeSelection.alignment === 'center') {
+      const origCenter = origX + (origTotalW / 2);
+      drawX = origCenter - (newTextWidth / 2);
+    } else if (activeSelection.alignment === 'right') {
+      drawX = origEndX - newTextWidth;
+    }
 
-  // Draw replacement text in exact detected color and style
-  page.drawText(newText, {
-    x: drawX,
-    y: origY,
-    size: fontSize,
-    font: embeddedFont,
-    color: PDFLib.rgb(activeSelection.textColor.r, activeSelection.textColor.g, activeSelection.textColor.b)
-  });
-
-  // Redraw underline scaled to the new text width if originally underlined
-  if (activeSelection.hasUnderline) {
-    page.drawLine({
-      start: { x: drawX, y: origY - (fontSize * 0.13) },
-      end: { x: drawX + newTextWidth, y: origY - (fontSize * 0.13) },
-      thickness: Math.max(0.75, fontSize * 0.07),
+    page.drawText(newText, {
+      x: drawX,
+      y: origY,
+      size: fontSize,
+      font: embeddedFont,
       color: PDFLib.rgb(activeSelection.textColor.r, activeSelection.textColor.g, activeSelection.textColor.b)
     });
-  }
 
-  pdfBytes = await pdfLibDoc.save({ updateMetadata: false });
-  pdfJsDoc = await pdfjsLib.getDocument({ data: pdfBytes.slice() }).promise;
-  closeModal();
-  renderPage(currentPage);
+    if (activeSelection.hasUnderline) {
+      page.drawLine({
+        start: { x: drawX, y: origY - (fontSize * 0.13) },
+        end: { x: drawX + newTextWidth, y: origY - (fontSize * 0.13) },
+        thickness: Math.max(0.75, fontSize * 0.07),
+        color: PDFLib.rgb(activeSelection.textColor.r, activeSelection.textColor.g, activeSelection.textColor.b)
+      });
+    }
+
+    pdfBytes = await pdfLibDoc.save({ updateMetadata: false });
+    pdfJsDoc = await pdfjsLib.getDocument({ data: pdfBytes.slice() }).promise;
+    closeModal();
+    await renderPage(currentPage);
+  } catch (err) {
+    alert('Error applying edit: ' + err.message);
+  }
 }
 
 function closeModal() {
@@ -288,15 +298,32 @@ function closeModal() {
   activeSelection = null;
 }
 
+// iOS Share Sheet & Files App Export (Preserves 100% Metadata)
 async function downloadEditedPDF() {
   if (!pdfLibDoc) return;
-  const finalBytes = await pdfLibDoc.save({ updateMetadata: false });
-  const blob = new Blob([finalBytes], { type: 'application/pdf' });
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement('a');
-  a.href = url;
-  a.download = 'edited-document.pdf';
-  a.click();
-  URL.revokeObjectURL(url);
+  try {
+    const finalBytes = await pdfLibDoc.save({ updateMetadata: false });
+    const file = new File([finalBytes], loadedFileName, { type: 'application/pdf' });
+
+    if (navigator.canShare && navigator.canShare({ files: [file] })) {
+      await navigator.share({
+        files: [file],
+        title: loadedFileName
+      });
+    } else {
+      const blob = new Blob([finalBytes], { type: 'application/pdf' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = loadedFileName;
+      a.click();
+      URL.revokeObjectURL(url);
+    }
+  } catch (err) {
+    if (err.name !== 'AbortError') {
+      alert('Save error: ' + err.message);
+    }
+  }
 }
+
 
